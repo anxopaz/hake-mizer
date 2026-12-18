@@ -1,0 +1,323 @@
+---
+title: "From size spectra to stock assessment: incorporating cannibalism-driven natural mortality into the assessment of southern European hake"
+author: ""
+date: ""
+output:
+  html_document:
+    toc: true
+    toc_depth: 3
+    number_sections: true
+---
+
+```{r setup, include=FALSE}
+
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE)
+
+rm(list=ls())
+
+library(dplyr) 
+library(tidyr)
+library(ggplot2)
+library(gridExtra)
+library(plotly)
+library(reshape)
+library(sm)
+library(mizer)
+library(mizerEcopath)
+library(TMB)
+library(rlang)
+
+source( './scripts/aux_functions.R')
+source( './scripts/Single_Interaction.R')
+
+load( './input/Bio_Pars.RData')     # './1-Bio_Pars.R' with Biological Parameters
+load( './input/Catch.RData')   # './2-Catch.R' with Catch and LFD data
+load( './input/Hake_SS_Data.RData')   # './scripts/WGBIE24.R' WGBIE assessment results
+
+
+load('./input/Catch_spp.RData')
+load('./input/Bio_Pars_spp.RData')
+
+
+load('./input/full_hake_catch.RData')
+load('./input/full_spp_catch.RData')
+load( 'data/Diet.RData')
+
+load('output/canmods_results.RData')
+
+```
+
+
+# Main question
+
+*Can a size-structured model explicitly accounting for cannibalism provide biologically informed estimates of any process (e.g. natural mortality or recruitment) that improve the representation of population dynamics in conventional stock assessment models?*
+
+*Accounting for cannibalism changes the equilibrium size structure and mortality patterns of southern European hake, particularly among early stages, with consequences for recruitment, stock productivity or other biological information of conventional assessment models.*
+
+# Introduction
+
+## Natural mortality remains a major uncertainty in fisheries stock assessment
+
+Natural mortality is a fundamental component of stock assessment models, influencing estimates of abundance, recruitment, spawning biomass and fishing mortality.
+
+However, conventional assessments frequently simplify natural mortality by assuming that it remains constant over time or follows a predefined age-dependent relationship. These assumptions may overlook important ecological processes, particularly predation, which can generate variation in mortality across life stages and environmental conditions.
+
+**References:** Johnson (2015); Punt (2021); Maunder (2023).
+
+## Cannibalism represents an important source of natural mortality
+
+Cannibalism can affect population dynamics through size-dependent predation, considering that larger individuals consume juveniles. Its intensity depends on predator and prey size distributions, their spatial overlap, prey availability and population density. These mechanisms may create feedback dynamics between recruitment, adult abundance and juvenile survival.
+
+**References:** For European hake, Preciado (2015); for Silver hake, Link (2012); and for Pacific hake, Wassermann (2024).
+
+## Ignoring cannibalism may influence stock assessment estimates
+
+Cannibalism may contribute to size- and time-dependent natural mortality, and omitting this process could alter inferred recruitment, biomass and fishing mortality. 
+
+**References:** Wassermann (2024) and CEATTLE.
+
+## Size-spectrum models offer a mechanistic framework for representing cannibalism
+
+MIZER represents size-dependent feeding interactions, growth, mortality and reproduction. It can be calibrated to equilibrium states constrained by observed biomass, catch and length-frequency distributions (Scott et al., 2014). The resulting size spectra describe stationary solutions under specified ecological and fishing conditions, not reconstructed historical trajectories.
+
+## Southern European hake provides a suitable case study
+
+The southern European hake stock (*Merluccius merluccius*, ICES divisions 8.c and 9.a) is assessed using Stock Synthesis (ICES references). Three stomach-content-defined cannibalism regimes are represented by equilibrium MIZER configurations, each with and without cannibalism:
+
+- **1998–2002:** low cannibalism (< 1%), low biomass and intermediate catches.
+- **2008–2012:** high cannibalism (~10%), high biomass and high catches.
+- **2018–2022:** intermediate cannibalism (~4%), high biomass and intermediate catches.
+
+
+```{r period-design, echo=FALSE}
+periods <- data.frame(
+  Period = factor(c("1998-2002", "2008-2012", "2018-2022"),
+                  levels = c("1998-2002", "2008-2012", "2018-2022")),
+  start_year = c(1998L, 2008L, 2018L),
+  end_year = c(2002L, 2012L, 2022L),
+  Cannibalism = c("Low (< 1%)", "High (~10%)", "Intermediate (~4%)"),
+  SSB = c("Low", "High", "High"),
+  Catch = c("Intermediate", "High", "Intermediate")
+)
+knitr::kable(periods, caption = "Study periods.")
+
+# Historical periods ------------------------
+
+period_boxes <- tibble(
+ period = c("1998-2002", "2008-2012", "2018-2022"),
+ xmin = c(1997.5, 2007.5, 2017.5),
+ xmax = c(2002.5, 2012.5, 2022.5)
+)
+
+period_colours <- c(
+ "1998-2002" = "#2166AC",
+ "2008-2012" = "#1B9E77",
+ "2018-2022" = "#B2182B"
+)
+
+period_layer <- geom_rect(
+ data = period_boxes,
+ aes(xmin = xmin, xmax = xmax, fill = period, colour = period),
+ ymin = -Inf,
+ ymax = Inf,
+ linewidth = 0.35,
+ alpha = 0.08,
+ inherit.aes = FALSE
+)
+
+# Hake catch ------------------------
+
+p11 <- assessment |>
+ mutate(Catch = catches) |>
+ ggplot(aes(x = Year, y = Catch)) +
+ geom_line(linewidth = 0.7) +
+ period_layer +
+ xlim(c(1992,2023)) +
+ scale_fill_manual(values = period_colours) +
+ scale_colour_manual(values = period_colours) +
+ guides(colour = "none") +
+ labs(
+ title = "Hake catch",
+ x = "Year",
+ y = "Catch",
+ colour = "Period") +
+ theme_bw()
+
+p11
+
+
+# Hake SSB ------------------------
+
+p12 <- assessment |>
+ ggplot(aes(x = Year, y = SSB)) +
+ geom_line(linewidth = 0.8) +
+ geom_smooth(linetype = "dashed", alpha = 0.15) +
+ period_layer +
+ xlim(c(1992,2023)) +
+ scale_fill_manual(values = period_colours) +
+ scale_colour_manual(values = period_colours) +
+ guides(colour = "none") +
+ labs(
+ title = "Hake SSB",
+ x = "Year",
+ y = "SSB",
+ colour = "Period") +
+ theme_bw()
+
+p12
+
+
+# Hake cannibalism ------------------------
+
+p13 <- full_diet |>
+ filter(Prey == "Hake") |>
+ ggplot(aes(x = Year, y = Percentage)) +
+ geom_line(linewidth = 0.8) +
+ geom_smooth(linetype = "dashed", alpha = 0.15) +
+ period_layer +
+ xlim(c(1992,2023)) +
+ scale_fill_manual(values = period_colours) +
+ scale_colour_manual(values = period_colours) +
+ guides(colour = "none") + 
+ labs(
+ title = "Hake cannibalism",
+ x = "Year",
+ y = "Cannibalism proportion",
+ colour = "Period") +
+ theme_bw()
+
+p13
+
+
+# Combined figure ------------------------
+
+gridExtra::grid.arrange(
+ p11,
+ p12,
+ p13,
+ ncol = 1
+)
+```
+
+
+# Study objectives
+
+1. Develop and calibrate equilibrium size-spectrum models representing three historical periods characterized by contrasting cannibalism intensities and exploitation conditions.
+2. Quantify the effects of cannibalism on equilibrium size structure, natural mortality, juvenile survival and stock productivity.
+3. Investigate how cannibalism modifies population responses to alternative fishing mortality scenarios.
+4. Develop size- and age-specific mortality indicators that could inform the biological assumptions used in Stock Synthesis.
+5. Evaluate the potential contribution of size-spectrum models to ecosystem-informed single-species stock assessment.
+
+# Proposed results
+
+## Can MIZER reproduce the observed population structure?
+
+Compare the six calibrated equilibrium models in terms of biomass, yield and size-spectrum.
+
+```{r spectrum-comparison, echo=FALSE}
+
+print(abundance_spectrum_plot)
+
+print(round(summary_matrix[,1:3], 3))
+
+```
+
+
+## How does cannibalism change equilibrium population structure?
+
+Compare paired with/without-cannibalism equilibrium **within each period**. Quantify differences in juvenile and adult abundance or size-spectrum slope. 
+
+```{r paired-spectrum-ratio, echo=FALSE}
+
+initial_slope_plot
+
+recruitment_plot
+
+```
+
+## To complete: How does cannibalism modify natural mortality and juvenile survival?
+
+The main output is cannibalism-specific predation mortality, $M_{\mathrm{cann}}(w)$.
+
+To do: Translate weight-specific mortality to age-specific mortality only with an explicit growth and age-at-weight model, preferably integrating over the distribution of weights at age. Avoid treating a deterministic inverse von Bertalanffy curve as exact.
+
+```{r cannibalism results, echo=FALSE}
+
+print(cannibalism_plot)
+
+print(diet_composition_plot)
+
+```
+
+For a deterministic growth trajectory $dw/dt=g(w)>0$, cannibalism-only survival from $w_0$ to $w_r$ is
+
+$$
+S_{\mathrm{cann}}(w_0,w_r) =
+\exp\left[-\int_{w_0}^{w_r}\frac{M_{\mathrm{cann}}(w)}{g(w)}\,dw\right].
+$$
+
+This is survival under cannibalism mortality alone, **not** total juvenile survival and not automatically an estimate of recruitment reduction. If cannibalism also changes growth, compare scenarios with their own growth functions and report this coupling.
+
+```{r juvenile-survival, echo=FALSE, eval=FALSE}
+# Required: growth_mort with period, cannibalism, weight_g,
+# m_cann_yr and growth_g_per_yr, sorted by weight within each scenario.
+# Set biologically justified juvenile stage limits.
+w0 <- NA_real_
+wr <- NA_real_
+stopifnot(is.finite(w0), is.finite(wr), w0 > 0, wr > w0)
+
+juvenile_survival <- growth_mort |>
+  filter(weight_g >= w0, weight_g <= wr) |>
+  arrange(period, cannibalism, weight_g) |>
+  group_by(period, cannibalism) |>
+  summarise(
+    cumulative_hazard = {
+      w <- weight_g
+      rate <- m_cann_yr / growth_g_per_yr
+      stopifnot(length(w) >= 2, all(diff(w) > 0),
+                all(is.finite(rate)), all(growth_g_per_yr > 0))
+      sum(diff(w) * (head(rate, -1) + tail(rate, -1)) / 2)
+    },
+    .groups = "drop"
+  ) |>
+  mutate(s_cann = exp(-cumulative_hazard))
+```
+
+## Does cannibalism modify the response to fishing?
+
+Starting from each calibrated equilibrium, project both configurations under $F_{\mathrm{lower}}$, $F_{\mathrm{MSY}}$, $F_{\mathrm{upper}}$, and optionally $F=0$. Compare biomass, yield, size structure, juvenile survival and cannibalism mortality. 
+
+```{r fishing-projections, echo=FALSE}
+
+round(reference_matrix, 3)
+round(slope_matrix, 3)
+
+msy_plot
+
+SSB_plot
+
+yield_plot
+
+slopes
+
+SSB_year1_plot
+
+yield_year1_plot
+
+```
+
+## To do: Can MIZER-derived estimates improve Stock Synthesis inputs?
+
+How can we transfer these results to Stock Synthesis. Is it possible to get an indicator of how cannibalism affect natural mortality or recruitment's density-dependency? Which SS parameters can be considered to variate through time according to these results?
+
+# References to check
+
+- Link, J. S., Lucey, S. M., & Melgey, J. H. (2012). *Examining cannibalism in relation to recruitment of silver hake Merluccius bilinearis in the U.S. northwest Atlantic*. Fisheries Research, 114, 31–41. https://www.sciencedirect.com/science/article/pii/S0165783611001718
+- Scott, F., Blanchard, J. L., & Andersen, K. H. (2014). *mizer: an R package for multispecies, trait-based and community size spectrum ecological modelling*. Methods in Ecology and Evolution, 5, 1121–1125. https://doi.org/10.1111/2041-210X.12256
+- Blanchard, J. L., et al. (2014). *Evaluating targets and trade-offs among fisheries and conservation objectives using a multispecies size spectrum model*. Journal of Applied Ecology, 51, 612–622. https://doi.org/10.1111/1365-2664.12238
+- Mindel, B. L., et al. (2018). *Size-based indicators show depth-dependent change over time in the deep sea*. ICES Journal of Marine Science, 75, 113–121. https://doi.org/10.1093/icesjms/fsx110
+- ICES. *Benchmark workshop on anglerfish and hake (WKANGHAKE)*. ICES Scientific Reports, 5:17. https://doi.org/10.17895/ices.pub.20068997
+- Broadbent, L., & Spence, M. A. (2025). *Age in mizer* (technical blog post). https://blog.mizer.sizespectrum.org/posts/2025-04-02-age-in-mizer/
+- MIZER documentation: https://sizespectrum.org/mizer/reference/getPredMort.html
+
+Claessen et al. (2004); Trijoulet et al. (2020); Plagányi et al. (2022); Howell et al. (2021); Johnson et al. (2015); Punt et al. (2021); Maunder et al. (2023).

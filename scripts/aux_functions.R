@@ -1,3 +1,6 @@
+
+# Weight - Length - Age ----------------------------
+
 ### Von Bertalanffy
 
 alf <- function( a, linf, K, al0)  linf * ( 1 - exp( -K * (a - al0)))
@@ -25,6 +28,8 @@ linef <- function( x, L0, L1, M0, M1)  M0 + (M1-M0)*(x-L0)/(L1-L0)
 
 powerlow <- lwf
 
+
+# Selectivities ---------------------------
 
 ### Double Normal Selectivity
 
@@ -137,13 +142,159 @@ double_normal_sel <- function( w, params) {
 }
 
 
-N_to_year <- function(x) { 
-  n <- as.integer(sub("^N", "", x))
-  ifelse(n >= 90, 1900 + n, 2000 + n)
+
+# Plots -----------------------
+
+plot_lfd <- function( model, catch, return_df = FALSE) {
+  
+  heights <- aggregate(number ~ length, data = catch, FUN = sum)$number / sum(catch$number)
+  
+  lengths <- (model@w / model@species_params$a)^(1/model@species_params$b)
+  
+  model_catch <- model@initial_n * getFMort(model)
+  model_catch <- model_catch  / sum(model_catch * model@dw)
+  model_catch <- model_catch * model@species_params$b * model@w / lengths
+  
+  df <- rbind( data.frame( Length = unique(catch$length), Density = heights, Type = 'Observed'),
+               data.frame( Length = lengths, Density = as.numeric(model_catch), Type = 'Estimated'))
+  
+  pl <- ggplot( df, aes(x = Length, y = Density, color = Type, fill = Type)) + 
+    geom_bar(data = subset(df, Type != 'Estimated'), stat = "identity", position = "dodge", alpha = 0.6) + 
+    geom_line(data = subset(df, Type == 'Estimated'), linewidth = 1) + theme_bw() +
+    labs( x = "Size [cm]", y = "Normalised number density [1/cm]", color = NULL, fill = NULL)
+  
+  print(pl)
+  
+  if(return_df) return(df)
+  
+}
+
+plot_lfd_gear <- function( model, catch, return_df = FALSE){
+  
+  params <- validParams(model)
+  
+  s <- params@species_params['species']
+  a <- as.numeric(params@species_params["a"])
+  b <- as.numeric(params@species_params["b"])
+  w <- params@w
+  l <- wlf(w,a,b)
+  gears <- unique(catch$fleet)
+  glength <- length(gears)
+  
+  df <- NULL
+  
+  for( i in 1:glength){
+    
+    igear <- gears[i]
+    
+    f_mort <- getFMortGear(params)[i,1,]
+    
+    catch_w <- f_mort * params@initial_n[1,]
+    catch_w <- catch_w/sum(catch_w * params@dw)
+    catch_l <- catch_w * b * w/l
+    
+    df <- rbind(df, data.frame( Weight=w, Length=l, Catch_w=catch_w, Catch_l=catch_l, 
+                                Gear=igear, Type="Estimated"))
+    
+    cind <- which(catch$fleet==igear)
+    
+    len <- catch$length[cind]
+    catch_l <- catch$number[cind]
+    catch_l <- catch_l/sum(catch_l)
+    wei <- catch$weight[cind]
+    catch_w <- catch_l/b * len/wei
+    
+    df <- rbind(df, data.frame(Weight=wei, Length=len, Catch_w=catch_w, Catch_l=catch_l, 
+                               Gear=igear, Type = "Observed"))
+    
+  }
+  
+  pl <-   ggplot( df, aes(x = Length, y = Catch_l, color = Type, fill = Type)) + 
+    geom_bar(data = subset(df, Type != 'Estimated'), stat = "identity", position = "dodge", alpha = 0.6) + 
+    geom_line(data = subset(df, Type == 'Estimated'), linewidth = 1) + theme_bw() +
+    facet_wrap( ~Gear) + 
+    labs( x = "Size [cm]", y = "Normalised number density [1/cm]", color = NULL, fill = NULL)
+  
+  print(pl)
+  
+  if(return_df) return(df)
+  
 }
 
 
-### Energies
+
+plot_wfd <- function( model, catch, return_df = FALSE) {
+  
+  Nw <- as.numeric(model@initial_n)
+  w <- model@w
+  gp <- gear_params(model)
+  
+  Cw_total <- rep(0, length(w))
+  
+  for (i in 1:nrow(gp)) {
+    Fw <- double_logistic(w, as.numeric(gp[i, c("w50", "w25", "w50_right", "w25_right")]))
+    Cw <- Nw * Fw
+    Cw_total <- Cw_total + Cw
+  }
+  
+  Cw_total <- Cw_total / sum(Cw_total * model@dw)
+  df <- data.frame( Weight = w, Catch_w = Cw_total, Type = "Estimated")
+  
+  obs_w <- aggregate(number ~ weight, data = catch, FUN = sum)
+  obs_w$number <- obs_w$number / sum(obs_w$number)
+  
+  df <- rbind(df, data.frame( Weight = obs_w$weight, Catch_w = obs_w$number, Type = "Observed"))
+  
+  pl <- ggplot(df, aes(x = Weight, y = Catch_w, color = Type, fill = Type)) +
+    geom_bar(data = subset(df, Type == "Observed"),
+             stat = "identity", position = "dodge", alpha = 0.6) +
+    geom_line(data = subset(df, Type == "Estimated"), linewidth = 1) +
+    theme_bw() + scale_x_log10(limits = c(1,max(w))) + 
+    labs(x = "Weight [g]", y = "Normalised number density [1/g]", color = NULL, fill = NULL)
+  
+  print(pl)
+  
+  if (return_df) return(df)
+  
+}
+
+plot_wfd_gear <- function( model, catch, return_df = FALSE){
+  
+  w <- model@w
+  gp <- gear_params(model)
+  Nw <- as.numeric(model@initial_n)
+  
+  df <- NULL
+  
+  for (i in 1:nrow(gp)) {
+    
+    Fw <- double_logistic(w, as.numeric(gp[i, c("w50", "w25", "w50_right", "w25_right")]))
+    Cw <- Nw * Fw
+    Cw <- Cw / sum(Cw * model@dw)
+    
+    df <- rbind(df, data.frame( Weight = w, Catch_w = Cw, Gear = gp$gear[i], Type = "Estimated"))
+    
+    cind <- which(catch$fleet == gp$gear[i])
+    obs_w <- aggregate(number ~ weight, data = catch[cind, ], FUN = sum)
+    obs_w$number <- obs_w$number / sum(obs_w$number)
+    
+    df <- rbind(df, data.frame( Weight = obs_w$weight, Catch_w = obs_w$number, Gear = gp$gear[i], Type = "Observed"))
+  }
+  
+  pl <- ggplot( df, aes(x = Weight, y = Catch_w, color = Type, fill = Type)) + facet_wrap(~Gear) +
+    geom_bar(data = subset(df, Type != 'Estimated'), stat = "identity", position = "dodge", alpha = 0.6) + 
+    geom_line(data = subset(df, Type == 'Estimated'), linewidth = 1) + theme_bw() + scale_x_log10(limits = c(1,max(w))) + 
+    labs( x = "Weight [g]", y = "Normalised number density [1/cm]", color = NULL, fill = NULL)
+  
+  print(pl)
+  
+  if(return_df) return(df)
+  
+}
+
+
+
+# Energy transferences ----------------
 
 getEnergy <- function( model, return_df = FALSE, log = FALSE){
   
@@ -192,7 +343,7 @@ getEnergy <- function( model, return_df = FALSE, log = FALSE){
 
 
 metab_and_dens <- function( model, ks = 1.97, rep_level = 0.6, feed_level = 0.6, res_level = 1/2){
-
+  
   # Set metabolic loss rate
   
   # So far we ran the model without metabolic loss. If we now introduce this loss, we have to increase the encounter rate to make up for this.
@@ -221,6 +372,7 @@ metab_and_dens <- function( model, ks = 1.97, rep_level = 0.6, feed_level = 0.6,
 }
 
 
+# Interaction --------------------------------
 
 
 #' Turn on uniform interaction so that preference is solely size-based
@@ -372,7 +524,7 @@ setNotUniformInteraction <- function(params, interaction_mat = 1) {
   # Reduce external rates accordingly
   params@ext_encounter <- params@ext_encounter - new_encounter + old_encounter
   params@mu_b <- params@mu_b - new_mort + old_mort
-
+  
   
   # Rounding errors could lead to negative values
   params@ext_encounter[params@ext_encounter < 0] <- 0
@@ -383,154 +535,183 @@ setNotUniformInteraction <- function(params, interaction_mat = 1) {
 
 
 
-### Plots LFDs
+# Force diet ---------------------------
 
-plot_lfd <- function( model, catch, return_df = FALSE) {
+force_diet <- function( model, species = NULL, proportion = 0.8){
   
-  heights <- aggregate(number ~ length, data = catch, FUN = sum)$number / sum(catch$number)
+  msm_final <- model
   
-  lengths <- (model@w / model@species_params$a)^(1/model@species_params$b)
+  if(is.null(species)){ species <- rownames(model@species_params)}
   
-  model_catch <- model@initial_n * getFMort(model)
-  model_catch <- model_catch  / sum(model_catch * model@dw)
-  model_catch <- model_catch * model@species_params$b * model@w / lengths
+  weights <- w(model)
   
-  df <- rbind( data.frame( Length = unique(catch$length), Density = heights, Type = 'Observed'),
-               data.frame( Length = lengths, Density = as.numeric(model_catch), Type = 'Estimated'))
+  max_weights <- rep(0, length(species))
+  names(max_weights) <- species
+  idx_spp <- max_weights
   
-  pl <- ggplot( df, aes(x = Length, y = Density, color = Type, fill = Type)) + 
-    geom_bar(data = subset(df, Type != 'Estimated'), stat = "identity", position = "dodge", alpha = 0.6) + 
-    geom_line(data = subset(df, Type == 'Estimated'), linewidth = 1) + theme_bw() +
-    labs( x = "Size [cm]", y = "Normalised number density [1/cm]", color = NULL, fill = NULL)
+  for(i in species){
+    idx_wmax <- max( which( weights <=
+                              msm@species_params$w_max[which(msm@species_params$species==i)]))
+    idx_spp[[i]] <- which.min(getDiet(model)[i,1:idx_wmax,'External'])
+    max_weights[[i]] <- weights[idx_spp[[i]]]
+  }
   
-  print(pl)
+  temp_params <- msm_final
+  temp_params@ext_encounter[] <- 0
   
-  if(return_df) return(df)
+  if(length(proportion) == 1){ proportion <- rep(proportion, length(species))}
+  names(proportion) <- species
   
-}
-
-plot_lfd_gear <- function( model, catch, return_df = FALSE){
-  
-  params <- validParams(model)
-  
-  s <- params@species_params['species']
-  a <- as.numeric(params@species_params["a"])
-  b <- as.numeric(params@species_params["b"])
-  w <- params@w
-  l <- wlf(w,a,b)
-  gears <- unique(catch$fleet)
-  glength <- length(gears)
-  
-  df <- NULL
-  
-  for( i in 1:glength){
+  for(i in species){
     
-    igear <- gears[i]
+    internal_enc <- getEncounter(temp_params)[i,]
+    external_enc <- msm_final@ext_encounter[i,]
     
-    f_mort <- getFMortGear(params)[i,1,]
+    total_enc <- internal_enc + external_enc
     
-    catch_w <- f_mort * params@initial_n[1,]
-    catch_w <- catch_w/sum(catch_w * params@dw)
-    catch_l <- catch_w * b * w/l
+    internal_enc_obj <- proportion[i] * total_enc[idx_spp[[i]]]
+    external_enc_obj <- (1-proportion[i]) * total_enc[idx_spp[[i]]]
     
-    df <- rbind(df, data.frame( Weight=w, Length=l, Catch_w=catch_w, Catch_l=catch_l, 
-                                Gear=igear, Type="Estimated"))
+    multiplier <- internal_enc_obj / internal_enc[idx_spp[[i]]]
     
-    cind <- which(catch$fleet==igear)
+    msm_final@species_params$gamma[msm_final@species_params$species == i] <-
+      msm_final@species_params$gamma[msm_final@species_params$species == i] * multiplier
     
-    len <- catch$length[cind]
-    catch_l <- catch$number[cind]
-    catch_l <- catch_l/sum(catch_l)
-    wei <- catch$weight[cind]
-    catch_w <- catch_l/b * len/wei
+    msm_final@search_vol[i, ] <- msm_final@search_vol[i, ] * multiplier
     
-    df <- rbind(df, data.frame(Weight=wei, Length=len, Catch_w=catch_w, Catch_l=catch_l, 
-                               Gear=igear, Type = "Observed"))
+    temp_params2 <- msm_final
+    temp_params2@ext_encounter[] <- 0
+    internal_enc_new <- getEncounter(temp_params2)[i, ]
+    
+    external_enc_new <- total_enc - internal_enc_new
+    
+    external_enc_new[external_enc_new < 0] <- 0
+    
+    msm_final@ext_encounter[i, ] <- external_enc_new
+    
+    diet_test <- getDiet(msm_final)[i, idx_spp[[i]]-1, ]
+    propos <- diet_test / sum(diet_test)
+    print(paste0("--- DIET CONTENT FOR A ", round(max_weights[[i]],2), " g ", i))
+    print(round(propos, 4))
+    int_tot <- sum(propos[names(propos) != "External"])
+    print(paste("Total intern percentages (Other spp):", round(int_tot * 100, 2), "%"))
+    print(paste("External percentage (External):", round(propos["External"] * 100, 2), "%"))
     
   }
   
-  pl <-   ggplot( df, aes(x = Length, y = Catch_l, color = Type, fill = Type)) + 
-    geom_bar(data = subset(df, Type != 'Estimated'), stat = "identity", position = "dodge", alpha = 0.6) + 
-    geom_line(data = subset(df, Type == 'Estimated'), linewidth = 1) + theme_bw() +
-    facet_wrap( ~Gear) + 
-    labs( x = "Size [cm]", y = "Normalised number density [1/cm]", color = NULL, fill = NULL)
-  
-  print(pl)
-  
-  if(return_df) return(df)
+  return(msm_final)
   
 }
 
 
+force_diet_stable <- function(model, species = NULL, proportion = 0.8){
+  
+  msm_final <- force_diet(model, species = species, proportion = proportion)
+  msm_final <- steady(msm_final, preserve = "reproduction_level", t_max = 100, tol = 1e-2)
+  
+  return(msm_final)
+}
 
-plot_wfd <- function( model, catch, return_df = FALSE) {
+
+ForcedDiet <- function(params,
+                       interaction_mat = 1,
+                       species = NULL,
+                       target = NULL) {
   
-  Nw <- as.numeric(model@initial_n)
-  w <- model@w
-  gp <- gear_params(model)
-  
-  Cw_total <- rep(0, length(w))
-  
-  for (i in 1:nrow(gp)) {
-    Fw <- double_logistic(w, as.numeric(gp[i, c("w50", "w25", "w50_right", "w25_right")]))
-    Cw <- Nw * Fw
-    Cw_total <- Cw_total + Cw
+  if (!isNonInteracting(params)) {
+    stop("This function should be called with a non-interacting model.")
+  }
+  if (!isAllometric(params)) {
+    stop("This function requires power law encounter and mortality rates.")
   }
   
-  Cw_total <- Cw_total / sum(Cw_total * model@dw)
-  df <- data.frame( Weight = w, Catch_w = Cw_total, Type = "Estimated")
+  old_encounter <- getEncounter(params)
+  old_mort <- getMort(params)
   
-  obs_w <- aggregate(number ~ weight, data = catch, FUN = sum)
-  obs_w$number <- obs_w$number / sum(obs_w$number)
+  params@interaction[] <- interaction_mat
   
-  df <- rbind(df, data.frame( Weight = obs_w$weight, Catch_w = obs_w$number, Type = "Observed"))
+  temp_params <- params
+  temp_params@ext_encounter[] <- 0
+  temp_params@mu_b[] <- 0
+  temp_params@initial_effort[] <- 0
   
-  pl <- ggplot(df, aes(x = Weight, y = Catch_w, color = Type, fill = Type)) +
-    geom_bar(data = subset(df, Type == "Observed"),
-             stat = "identity", position = "dodge", alpha = 0.6) +
-    geom_line(data = subset(df, Type == "Estimated"), linewidth = 1) +
-    theme_bw() + scale_x_log10(limits = c(1,max(w))) + 
-    labs(x = "Weight [g]", y = "Normalised number density [1/g]", color = NULL, fill = NULL)
+  encounter <- getEncounter(temp_params)
   
-  print(pl)
+  encounter_ratio <- encounter / params@ext_encounter
+  max_encounter_ratio <- apply(encounter_ratio, 1, max)
   
-  if (return_df) return(df)
+  temp_params@search_vol <- params@search_vol / max_encounter_ratio
   
-}
-
-plot_wfd_gear <- function( model, catch, return_df = FALSE){
+  mort <- getMort(temp_params)
+  max_mort_ratio <- max(mort / params@mu_b)
   
-  w <- model@w
-  gp <- gear_params(model)
-  Nw <- as.numeric(model@initial_n)
+  scaling <- max_encounter_ratio * max(1, max_mort_ratio)
+  names(scaling) <- params@species_params$species
   
-  df <- NULL
+  params@search_vol <- params@search_vol / scaling
+  params@species_params$gamma <- params@species_params$gamma / scaling
   
-  for (i in 1:nrow(gp)) {
+  new_encounter <- getEncounter(params)
+  new_mort <- getMort(params)
+  
+  params@ext_encounter <- params@ext_encounter - new_encounter + old_encounter
+  params@mu_b <- params@mu_b - new_mort + old_mort
+  
+  params@ext_encounter[params@ext_encounter < 0] <- 0
+  params@mu_b[params@mu_b < 0] <- 0
+  
+  if (!is.null(target)) {
     
-    Fw <- double_logistic(w, as.numeric(gp[i, c("w50", "w25", "w50_right", "w25_right")]))
-    Cw <- Nw * Fw
-    Cw <- Cw / sum(Cw * model@dw)
+    if (is.null(species)) {
+      stop("Debes especificar 'species' si usas target.")
+    }
     
-    df <- rbind(df, data.frame( Weight = w, Catch_w = Cw, Gear = gp$gear[i], Type = "Estimated"))
-    
-    cind <- which(catch$fleet == gp$gear[i])
-    obs_w <- aggregate(number ~ weight, data = catch[cind, ], FUN = sum)
-    obs_w$number <- obs_w$number / sum(obs_w$number)
-    
-    df <- rbind(df, data.frame( Weight = obs_w$weight, Catch_w = obs_w$number, Gear = gp$gear[i], Type = "Observed"))
+    for (sp in species) {
+      
+      if (length(target) == 1) {
+        f <- target
+      } else {
+        if (!(sp %in% names(target))) {
+          next
+        }
+        f <- target[sp]
+      }
+      
+      internal <- new_encounter[sp, ]
+      
+      ext_new <- ((1 - f) / f) * internal
+      
+      params@ext_encounter[sp, ] <- ext_new
+    }
   }
   
-  pl <- ggplot( df, aes(x = Weight, y = Catch_w, color = Type, fill = Type)) + facet_wrap(~Gear) +
-    geom_bar(data = subset(df, Type != 'Estimated'), stat = "identity", position = "dodge", alpha = 0.6) + 
-    geom_line(data = subset(df, Type == 'Estimated'), linewidth = 1) + theme_bw() + scale_x_log10(limits = c(1,max(w))) + 
-    labs( x = "Weight [g]", y = "Normalised number density [1/cm]", color = NULL, fill = NULL)
-  
-  print(pl)
-  
-  if(return_df) return(df)
-  
+  return(params)
 }
+
+
+
+# Other -------------------
+
+
+get_catch <- function(df) { tibble(df) %>%
+    mutate( catch = coalesce( catches, rowSums(across(c(landings, discards)), na.rm = TRUE))) %>%
+    select(Year, catch)}
+
+
+N_to_year <- function(x) { 
+  n <- as.integer(sub("^N", "", x))
+  ifelse(n >= 90, 1900 + n, 2000 + n)
+}
+
+
+
+
+
+
+
+
+
+
 
 
 spf <- function( model, name = 'Hake Model'){
@@ -604,7 +785,7 @@ age_mat_vB <- function(object) {
 
 
 
-plotYieldVsSizeByGear <- function( model, catch, species = 1, return_df = FALSE){
+plotYieldVsSizeByGear <- function( model, catch, species = 1, xlim = NULL, return_df = FALSE){
   
   params <- validParams(model)
   
@@ -657,10 +838,27 @@ plotYieldVsSizeByGear <- function( model, catch, species = 1, return_df = FALSE)
     facet_wrap( ~Gear) + 
     labs( x = "Size [cm]", y = "Normalised number density [1/cm]", color = NULL, fill = NULL)
   
+  if (!is.null(xlim) && length(xlim) == 2) { pl <- pl + coord_cartesian(xlim = xlim)}
+  
   print(pl)
   
   if(return_df) return(df)
   
 }
 
+
+extract_metric <- function(sim_list, fun, labels = NULL) {
+  
+  purrr::imap_dfr(sim_list, function(obj, nm) {
+    
+    x <- fun(obj)
+    
+    scenario <- if (is.null(labels)) nm else labels[nm]
+    
+    as.data.frame(as.table(x)) |>
+      dplyr::rename( time = 1, species = 2, value = 3) |>
+      dplyr::mutate( time = as.numeric(as.character(time)),
+                     scenario = scenario)
+  })
+}
 

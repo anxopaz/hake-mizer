@@ -1,0 +1,385 @@
+---
+title: "MIZER"
+author: "Anxo Paz"
+date: "04/03/2026"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+
+rm(list=ls())
+
+library(dplyr) 
+library(tidyr)
+library(ggplot2)
+library(gridExtra)
+library(plotly)
+library(reshape)
+library(sm)
+library(mizer)
+library(mizerEcopath)
+library(TMB)
+library(rlang)
+
+source( './scripts/aux_functions.R')
+# source('./allometric/new_funs.R')
+
+load( './output/hake_model.RData')
+load( './output/other_spp.RData')
+
+```
+
+
+## Other spp
+
+```{r}
+for(i in 1:length(plots_mods))print(plots_mods[[i]])
+
+```
+
+## Bind species
+
+```{r} 
+
+allcatch <- c( list( Hake = hake_catch), catch_mods[-c(8:9)])
+allmods <- c( Hake = hake_model, spp_mods[-c(8:9)])
+
+catchdf <- bind_rows( allcatch) 
+
+save( allmods, allcatch, catchdf, file='./input/mods.RData')
+
+msm <- mizerEcopath::bindParams( allmods)
+
+msm@linecolour[1:8] <- NS_params@linecolour[1:8]
+
+plotSpectra( msm)
+
+
+```
+
+
+## Predation
+
+```{r}
+
+sim <- project(msm, t_max = 10)
+plotBiomass(sim)
+
+sp <- msm@species_params
+
+celpars <- mizerEcopath::celtic_params@species_params
+
+anc_sar_kerpars <- 
+  readRDS("data/anchovy_sardine_kernel_params.rds")
+
+trcols <- c("pred_kernel_type", "kernel_exp", "kernel_l_l", "kernel_u_l", "kernel_l_r", "kernel_u_r")
+
+for (col in trcols) {if (!col %in% names(sp)) { sp[[col]] <- NA}}
+
+for (i in seq_len(nrow(sp))) {
+  sp_name <- sp$species[i]
+  if (sp_name %in% celpars$species) {
+    row_cel <- celpars[celpars$species == sp_name, trcols]
+    sp[i, trcols] <- row_cel
+  }
+}
+
+sp[sp$species == "Four-spot megrim", trcols] <- sp[sp$species == "Megrim", trcols]
+
+sp[which(sp$species=='Hake'), 'pred_kernel_type'] <- 'lognormal'  # comment for using celtic values
+
+anc_sar_kerpars$pred_kernel_type <- anc_sar_kerpars$kernel_type
+sp[c('Anchovy','Pilchard'),trcols] <- anc_sar_kerpars[,trcols]
+
+msm@species_params <- sp
+msm <- setPredKernel(msm)
+```
+
+
+## Feeding Levels
+
+```{r}
+msm <- setFeedingLevels(msm, f = 0.6, f_c = 0.2)
+
+sim <- project(msm, t_max = 10)
+plotBiomass(sim)
+
+
+```
+
+## Interaction
+
+```{r}
+
+preint <- msm
+
+load( 'data/Diet.RData')
+load('./input/Bio_Pars_spp.RData')
+
+spp_pars
+
+diet <- diet_tp$aver_y; diet
+abs_bio <- getBiomass(msm,max_w=1000)
+getBiomass(msm)/getBiomass(msm)['Hake']
+
+bio_rel <- getBiomass(msm)/getBiomass(msm)["Hake"]
+
+diet2 <- diet %>% filter(Prey != "Other") %>%
+  mutate( Bio_rel = c( bio_rel["Anchovy"], bio_rel["Hake"], bio_rel["Blue whiting"],
+      bio_rel["Four-spot megrim"]*50 + bio_rel["Megrim"]*50,
+      bio_rel["Pilchard"], bio_rel["Mackerel"], bio_rel["Horse mackerel"]),
+    Interaction = Percentage/Bio_rel)
+
+diet2$Interaction <- diet2$Interaction/sum(diet2$Interaction)
+
+interaction_mat <- matrix( 1e-12, length(bio_rel), length(bio_rel), 
+  dimnames = list(names(bio_rel), names(bio_rel)))
+
+for(i in names(bio_rel)){
+  if(i %in% diet2$Prey){ interaction_mat["Hake",i] <- diet2$Interaction[diet2$Prey==i]}
+}
+
+p_ost <- diet2$Interaction[diet2$Prey=="Osteichthyes"]
+b_tot <- bio_rel["Four-spot megrim"] + bio_rel["Megrim"]
+
+interaction_mat["Hake","Four-spot megrim"] <- p_ost*bio_rel["Four-spot megrim"]/b_tot
+interaction_mat["Hake","Megrim"] <- p_ost*bio_rel["Megrim"]/b_tot
+
+pelagics <- c("Anchovy", "Pilchard", "Mackerel", "Horse mackerel", "Blue whiting")
+demersals <- c("Hake", "Four-spot megrim", "Megrim")
+
+interaction_mat
+
+```
+
+
+```{r}
+msm <- setNotUniformInteraction( msm, interaction_mat = interaction_mat)
+
+int <- interaction_matrix(msm)
+
+plotDiet(msm) 
+plotDeath(msm) 
+plotBiomass( project(msm, t_max=10))
+```
+
+## Forcing diet
+
+
+```{r}
+model <- msm
+
+force_diet <- function( model, species = NULL, proportion = 0.8){
+
+  msm_final <- model
+  
+  # Allocate the required weights
+  
+  if(is.null(species)){ species <- rownames(model@species_params)}
+  
+  weights <- w(model)
+  
+  max_weights <- rep(0, length(species))
+  names(max_weights) <- species
+  idx_spp <- max_weights
+  
+  for(i in species){
+    idx_wmax <- max( which( weights <= 
+      msm@species_params$w_max[which(msm@species_params$species==i)]))
+    idx_spp[[i]] <- which.min(getDiet(model)[i,1:idx_wmax,'External'])
+    max_weights[[i]] <- weights[idx_spp[[i]]]
+  }
+  
+  # Get encounter deactivating ext_encounter
+  temp_params <- msm_final
+  temp_params@ext_encounter[] <- 0
+  
+  if(length(proportion) == 1){ proportion <- rep(proportion, length(species))}
+  names(proportion) <- species
+  
+  for(i in species){
+    
+    # Get internal and external encounter by spp
+    internal_enc <- getEncounter(temp_params)[i,]
+    external_enc <- msm_final@ext_encounter[i,]
+    
+    # Get total encounter (keeps growth)
+    total_enc <- internal_enc + external_enc
+    
+    # Forcing diet to be the wished proportion
+    internal_enc_obj <- proportion[i] * total_enc[idx_spp[[i]]]
+    external_enc_obj <- (1-proportion[i]) * total_enc[idx_spp[[i]]]
+    
+    # Get the multiplier which will be applied to search rate (gamma)
+    multiplier <- internal_enc_obj / internal_enc[idx_spp[[i]]]
+    
+    # Scale internal encounter for all weights using this factor
+    msm_final@species_params$gamma[msm_final@species_params$species == i] <- 
+      msm_final@species_params$gamma[msm_final@species_params$species == i] * multiplier
+    
+    msm_final@search_vol[i, ] <- msm_final@search_vol[i, ] * multiplier
+    
+    # Rescale new internal encounter with new gamma
+    temp_params2 <- msm_final
+    temp_params2@ext_encounter[] <- 0
+    internal_enc_new <- getEncounter(temp_params2)[i, ]
+    
+    # Adjust external encounter substracting internal encounter
+    external_enc_new <- total_enc - internal_enc_new
+    
+    # No negative values
+    external_enc_new[external_enc_new < 0] <- 0
+    
+    # Save new encounter in the model
+    msm_final@ext_encounter[i, ] <- external_enc_new
+    
+    # Check
+    diet_test <- getDiet(msm_final)[i, idx_spp[[i]]-1, ]
+    propos <- diet_test / sum(diet_test)
+    print(paste0("--- DIET CONTENT FOR A ", round(max_weights[[i]],2), " g ", i))
+    print(round(propos, 4))
+    int_tot <- sum(propos[names(propos) != "External"])
+    print(paste("Total intern percentages (Other spp):", round(int_tot * 100, 2), "%"))
+    print(paste("External percentage (External):", round(propos["External"] * 100, 2), "%"))
+    
+  }
+
+  return(msm_final)
+  
+}
+
+
+forced_msm1 <- force_diet( msm, species = 'Hake', proportion = 0.8)
+plotBiomass(project(forced_msm1, t_max = 10))
+plotDiet(forced_msm1)
+
+forced_msm2 <- force_diet( msm, species= c('Hake', 'Megrim'), proportion = 0.8)
+plotBiomass(project(forced_msm2, t_max = 10))
+plotDiet(forced_msm2)
+
+
+force_diet_stable <- function(model, species = NULL, proportion = 0.8){
+  
+  msm_final <- force_diet(model, species = species, proportion = proportion)
+
+  msm_final <- steady(msm_final, preserve = "reproduction_level", t_max = 100, tol = 1e-2)
+  
+  return(msm_final)
+}
+
+```
+
+
+```{r}
+
+depredadores <- c("Hake", "Megrim", "Four-spot megrim")
+
+forced_msm <- force_diet_stable(msm, species = depredadores, proportion = 0.8)
+
+plotBiomass(project(forced_msm, t_max = 15))
+plotDiet(forced_msm)
+
+
+```
+
+
+# Projections
+
+```{r}
+msm <- forced_msm
+
+eff0 <- msm@initial_effort
+
+simeff <- eff0 * 0.8
+sim08 <- project( msm, effort = simeff, t_max = 50)
+plotBiomass(sim08)
+plotYield(sim08)
+```
+
+```{r}
+
+simeff <- eff0 * 1.5
+sim15 <- project( msm, effort = simeff, t_max = 50)
+plotBiomass(sim15)
+plotYield(sim15)
+```
+
+```{r}
+simeff <- eff0
+simeff[1] <- simeff[1] * 1.5
+sim15_2 <- project( msm, effort = simeff, t_max = 50)
+plotBiomass(sim15_2)
+plotYield(sim15_2)
+```
+
+
+
+# Indicators
+
+```{r}
+pelagics <- msm@species_params$species[ 
+  -which( msm@species_params$species %in% demersals)]
+
+y08 <- getYield(sim08)
+
+# Differences in C
+y08[50,]/y08[2,]
+sum(y08[50,])/sum(y08[2,])
+
+# Demersal C
+sum(y08[50,demersals])/sum(y08[2,demersals])
+
+# Pelagic C
+sum(y08[50,pelagics])/sum(y08[2,pelagics])
+
+# Demersal/ Pelagic C
+(sum(y08[50,demersals])/sum(y08[50,pelagics]))/(sum(y08[2,demersals])/sum(y08[2,pelagics]))
+
+```
+
+```{r}
+y15 <- getYield(sim15)
+
+# Differences in C
+y15[50,]/y15[2,]
+sum(y15[50,])/sum(y15[2,])
+
+# Demersal C
+sum(y15[50,demersals])/sum(y15[2,demersals])
+
+# Pelagic C
+sum(y15[50,pelagics])/sum(y15[2,pelagics])
+
+# Demersal/ Pelagic C
+(sum(y15[50,demersals])/sum(y15[50,pelagics]))/(sum(y15[2,demersals])/sum(y15[2,pelagics]))
+```
+
+
+```{r}
+y15_2 <- getYield(sim15_2)
+
+# Differences in C
+y15_2[50,]/y15_2[2,]
+sum(y15_2[50,])/sum(y15_2[2,])
+
+# Demersal C
+sum(y15_2[50,demersals])/sum(y15_2[2,demersals])
+
+# Pelagic C
+sum(y15_2[50,pelagics])/sum(y15_2[2,pelagics])
+
+# Demersal/ Pelagic C
+(sum(y15_2[50,demersals])/sum(y15_2[50,pelagics]))/(sum(y15_2[2,demersals])/sum(y15_2[2,pelagics]))
+
+```
+
+
+```{r}
+
+b08 <- getBiomass(sim08)
+b08[50,]/b08[2,]
+sum(b08[50,])/sum(b08[2,])
+
+```
+

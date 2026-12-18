@@ -119,6 +119,62 @@ qplot2
 ggsave( "./data/plots/diet/diet2.jpg", width = 6, height = 4)
 
 
+# For time periods ------------
+
+all_diet <- diet_complete
+
+all_diet$Prey2 <- dplyr::recode(
+  all_diet$Prey,
+  "M.merluccius" = "Merluccius merluccius"
+,  "T.trachurus" = "Trachurus trachurus",
+  "Trachurus sp" = "Trachurus trachurus",
+  "E.encrasicolus" = "Engraulis encrasicolus",
+  "M.poutassou" = "Micromesistius poutassou",
+  "S.pilchardus" = "Sardina pilchardus",
+  "S.scombrus" = "Scomber scombrus",
+  "Osteichthyes" = "Osteichthyes",
+  .default = "Other"
+)
+
+all_diet$Prey <- dplyr::recode(
+  all_diet$Prey,
+  "M.merluccius" = "Hake"
+  ,  "T.trachurus" = "Horse mackerel",
+  "Trachurus sp" = "Horse mackerel",
+  "E.encrasicolus" = "Anchovy",
+  "M.poutassou" = "Blue whiting",
+  "S.pilchardus" = "Pilchard",
+  "S.scombrus" = "Mackerel",
+  "Osteichthyes" = "Osteichthyes",
+  .default = "Other"
+)
+
+time_periods <- list( aver_y = 2015:2023, tp1 = 1996:2000, tp2 = 2008:2012, tp3 = 2019:2023)
+
+diet_tp <- diet_tp_size <- list()
+
+for (i in names(time_periods)){
+  
+  itp <- time_periods[[i]]
+  
+  diet_tp[[i]] <- all_diet %>%
+    filter(Year %in% itp) %>%
+    group_by(Prey) %>%
+    summarise(Percentage = mean(Percentage, na.rm = TRUE), .groups = "drop")
+  
+  diet_tp_size[[i]] <- all_diet %>%
+    filter(Year %in% itp) %>%
+    group_by(Prey, Size) %>%
+    summarise(Percentage = mean(Percentage, na.rm = TRUE), .groups = "drop")
+  
+}
+
+
+full_diet <- all_diet |>
+  group_by(Year, Prey) |>
+  summarise(Percentage = mean(Percentage, na.rm = TRUE), .groups = "drop") |>
+  arrange(Year, Prey)
+
 
 # Cannibalism -------------------------------------------
 
@@ -174,7 +230,8 @@ print(qplot2)
 print(cannibalplot)
 dev.off()
 
-save( by_prey, by_prey_size, diet, diet_complete, by_prey2, by_prey_size2, 
-      diet, diet_complete2, cannibal, cannibal_complete, cannibal_byyear,
-      file = './data/Diet.RData')
+# save( by_prey, by_prey_size, diet, diet_complete, all_diet, by_prey2, by_prey_size2, 
+#       diet, diet_tp, diet_tp_size, diet_complete2, cannibal, cannibal_complete, cannibal_byyear,
+#       file = './data/Diet.RData')
 
+save( all_diet, diet_tp, diet_tp_size, full_diet, file = './data/Diet.RData')

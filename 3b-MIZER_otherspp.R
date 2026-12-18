@@ -17,80 +17,51 @@ library(mizer)
 library(mizerExperimental)
 library(TMB)
 library(mizerEcopath)
+library(rlang)
 
 source( './scripts/aux_functions.R')
 # source('./allometric/new_funs.R')
 
 
 
-# Multi-species model ------------------------
+# Other species data ------------------------
 
 load('./input/Catch_spp.RData')
-load('./input/other_spp_rmd.RData')
-load( './input/Hake_SS_Data.RData')
+load('./input/Bio_Pars_spp.RData')
+load('./output/hake_model.RData')
 
 
-## Parameters --------------
+pars <- tibble( spp_pars); pars
+spp <- pars$red
 
-pars <- other_spp$short_fb
-tibble( pars)
+ssb <- spp_ssb_df; ssb
 
-spps <- pars$red
+lfd <- LFD_spp
+lfd_total <- LFDs_spp
 
-
-## SSB --------------
-
-ssb_long <- bind_rows(other_spp_ices, .id = "species") |> filter( Year >= 1992, Year <= 2023); ssb_long
-ssb_spp <- ssb_long |> pivot_wider( names_from = species, values_from = SSB) |> arrange(Year); ssb_spp
+maxweight <- 1.001 * max( spp_pars$w_max, hake_model@species_params$w_max)
 
 
-## LFD ------------------
+## Using hake as a reference for mortality -----------
 
-LFD_data <- lapply(LFD_spp_tp, function(df) { split(df, df$spp)})
-LFD_data$aver_y |> bind_rows() |> pivot_wider( names_from = spp, values_from = value) |> arrange(length)
-LFD_total <- lapply(LFD_spp_tp, function(df) { split(df, df$spp) |> 
-    lapply(function(x) sum(x$value, na.rm = TRUE))})
-
-
-# MIZER fit (first time period) ---------------------
-
-lfd <- LFD_data$aver_y; lfd
-lfd_total <- LFD_total$aver_y; lfd_total
-
-bio <- ssb_spp |> filter(Year %in% years$aver_y) |> 
-  summarise(across(-Year, ~ mean(.x, na.rm = TRUE))) |> 
-  pivot_longer(cols = everything(), names_to = "species", values_to = "SSB") 
-
-
-## Using hake as a reference -----------
-
-load( './output/hake_model.RData')
-
-
-# # For Biomass/SSB ratio
+# load( './output/hake_model.RData')
 # 
-# ratio_sb <- mean( assessment$biomass/assessment$SSB)
-# bio <- bio |> mutate( Bio = SSB * ratio_sb); bio
-
-
-# For mortality
-
-herg <- getEReproAndGrowth(hake_model)
-hwmat <- hake_model@species_params$w_mat
-
-wmatidx <- which( hake_model@w >= hwmat)[1]
-
-hergmat <- approx( hake_model@w, y= herg, xout=hwmat)$y
-
-plot( hake_model@w[1:(wmatidx+5)], herg[1:(wmatidx+5)], 
-      type='l', xlab = 'Weight (g)', ylab = 'EReproAndGrowth')
-
-abline( v = hwmat, col='red', lty = 'dashed')
-abline( h = hergmat, col='red', lty = 'dashed')
-
-hmu <- hake_model@species_params$mu_mat
-
-xi <- (hergmat/hmu)/hwmat; xi
+# herg <- getEReproAndGrowth(hake_model)
+# hwmat <- hake_model@species_params$w_mat
+# 
+# wmatidx <- which( hake_model@w >= hwmat)[1]
+# 
+# hergmat <- approx( hake_model@w, y= herg, xout=hwmat)$y
+# 
+# plot( hake_model@w[1:(wmatidx+5)], herg[1:(wmatidx+5)], 
+#       type='l', xlab = 'Weight (g)', ylab = 'EReproAndGrowth')
+# 
+# abline( v = hwmat, col='red', lty = 'dashed')
+# abline( h = hergmat, col='red', lty = 'dashed')
+# 
+# hmu <- hake_model@species_params$mu_mat
+# 
+# xi <- (hergmat/hmu)/hwmat; xi
 
 
 
@@ -98,112 +69,107 @@ xi <- (hergmat/hmu)/hwmat; xi
 
 spp_mods <- catch_mods <- plots_mods <- list()
 
-for(i in spps){
+for(i in 1:length(spp)){
   
-  ipars <- pars |> filter( red == i)
-  # issb <- bio |> filter( species == i) |> mutate( SSB = 10^6 * SSB, Bio = 10^6 * Bio)
-  issb <- bio |> filter( species == i) |> mutate( SSB = 10^6 * SSB)
-  ilfd <- lfd[[i]] |> mutate(catch = value * 10^6)
+  iname <- spp[i]
+  ipars <- pars |> filter( red == iname)
   icom <- ipars$common
+
+  issb <- ssb |> filter( species == iname) |> mutate( SSB = 10^6 * SSB)
   
-  # ftype <- ifelse( icom %in% c( 'Mackerel', 'Four-spot megrim', 'Megrim'), 1, 2)
-  ftype <- ifelse( icom %in% c( 'Mackerel', 'Four-spot megrim', 'Megrim'), 2, 2)
+  ilmax <- floor( ipars$l_max)
   
-  l_max <- 1.001 * max(ilfd$length + 5, na.rm = TRUE)
+  ilfd <- lfd[[iname]] %>% 
+    filter( fleet == 'Commercial') %>%   ## comment for surveys
+    mutate( catch = number, dl = 1, species = spp, gear = fleet, length = pmin(length, ilmax)-1) %>%
+    select(length, catch, dl, species, gear) %>%
+    group_by(length, dl, species, gear) %>%
+    summarise( catch = sum(catch), .groups = "drop")
+  
+  gear_names <- unique( ilfd$gear)
+  
+  silfd <- lfd_total[[iname]]
+  
+  igp <- data.frame(
+    gear = gear_names, 
+    species = icom,
+    sel_func = 'double_sigmoid_length',
+    l50 = ipars$l_mat,
+    l25 = ipars$l_mat*0.8,
+    l50_right = ipars$l_mat*1.05,
+    l25_right = ipars$l_mat*1.2,
+    yield_observed = silfd$catch[[1]],    ## silfd$catch for surveys
+    catchability = 1)    ## silfd$catch/sum(silfd$catch) for surveys
   
   isp <- data.frame( 
     species = icom, 
     w_mat = lwf( ipars$l_mat, ipars$a, ipars$b),
-    w_max = max( lwf( ipars$l_max, ipars$a, ipars$b), lwf( l_max, ipars$a, ipars$b)))
+    w_max = ipars$w_max)
   
   isp$age_mat = laf( ipars$l_mat, ipars$l_inf, ipars$kvb, ipars$al0)
   isp$a = ipars$a
   isp$b = ipars$b 
   
-  isp$biomass_observed <- issb$SSB   # issb$Bio for Biomass
-  isp$biomass_cutoff <- isp$w_mat    # lwf(4,ipars$a,ipars$b) if Biomass
+  isp$biomass_observed <- issb$SSB
+  isp$biomass_cutoff <- isp$w_mat
   
-  imodel <- newAllometricParams( isp, max_w = hake_model@species_params$w_max)
-  
-  if( ftype == 2){
-    
-    igp <- data.frame(
-      gear = "Demersales", 
-      species = icom, 
-      catchability = 1,
-      sel_func = "double_sigmoid_length",
-      l50 = ipars$l_mat,
-      l25 = ipars$l_mat*0.8,
-      l50_right = ipars$l_mat*1.05,
-      l25_right = ipars$l_mat*1.2,
-      yield_observed = sum(ilfd$catch)
-    )
-    
-  } else if( ftype == 1){
-    
-    igp <- data.frame(
-      gear = "Demersales", 
-      species = icom, 
-      catchability = 1,
-      sel_func = "sigmoid_length",
-      l50 = ipars$l_mat,
-      l25 = ipars$l_mat*0.8,
-      yield_observed = sum(ilfd$catch)
-    )
-  }
+  imodel <- newAllometricParams( isp, max_w = maxweight)
 
   gear_params(imodel) <- igp
   initial_effort(imodel) <- 1
   
-  yield <- as.numeric(getYield(imodel))
-  igp$catchability <- igp$yield_observed / yield
-  gear_params(imodel) <- igp
+  icatch <- ilfd
   
-  icatch <- ilfd |> mutate( dl = 1, species = icom, gear = "Demersales") |>
-    select( length, catch, dl, species, gear)
+  # mu_mat_lim <- 4
+  # erepro <- 1
+  # 
+  # while( erepro > 0.8){
+  #   
+  #   mu_mat_lim <- mu_mat_lim - 0.05
+  #   imodel <- suppressWarnings( matchCatch( imodel, catch = icatch, mu_mat_lim = mu_mat_lim, map = NULL))
+  #   erepro <- imodel@species_params$erepro
+  # 
+  # }
   
-  mu_mat_lim <- 4
-  erepro <- 1
+  # imodel <- suppressWarnings( matchCatch( imodel, catch = icatch, map = list(mu_mat = as.factor(NA))))
   
-  while( erepro > 0.5){
-    
-    mu_mat_lim <- mu_mat_lim - 0.05
-    imodel <- suppressWarnings( matchCatch( imodel, catch = icatch, mu_mat_lim = mu_mat_lim, map = NULL))
-    erepro <- imodel@species_params$erepro
+  # imodel <- suppressWarnings( matchCatch( imodel, catch = icatch, map = NULL))
   
-  }
+  imodel <- suppressWarnings( matchCatch( imodel, catch = icatch))
   
-  spp_mods[[i]] <- imodel
-  catch_mods[[i]] <- icatch
-  plots_mods[[i]] <- plotYieldVsSize(imodel, x_var = "Length", catch = icatch)
+  spp_mods[[iname]] <- imodel
+  catch_mods[[iname]] <- icatch
+  plots_mods[[iname]] <- plotYieldVsSize(imodel, x_var = "Length", 
+    catch = icatch %>% group_by(length, dl, species) %>% 
+      summarise(catch = sum(catch, na.rm = TRUE), .groups = "drop"))
   
-  print( data.frame(spp_mods[[i]]@gear_params)[,(-c(1,2))])
+  print( data.frame(spp_mods[[iname]]@gear_params)[,(-c(1,2))])
   
   cat('\n')
   
-  print( data.frame( m = spp_mods[[i]]@species_params$m,
-                     erepro = spp_mods[[i]]@species_params$erepro, 
-                     mu_mat = spp_mods[[i]]@species_params$mu_mat))
+  print( data.frame( m = spp_mods[[iname]]@species_params$m,
+                     erepro = spp_mods[[iname]]@species_params$erepro, 
+                     mu_mat = spp_mods[[iname]]@species_params$mu_mat))
   
   print(paste0('erepro for a reproduction_level=0.5: ',round( setBevertonHolt(imodel, reproduction_level = 0.5)@species_params$erepro,4)))
   cat('\n'); cat('\n')
   
-  print(plotYieldVsSize( spp_mods[[i]], x_var = "Length", catch = catch_mods[[i]]))
+  print(plotYieldVsSizeByGear( spp_mods[[iname]], catch = catch_mods[[iname]], 
+                               xlim = c(0,ipars$l_max)))
   
-  print( plotBiomass( project( spp_mods[[i]], t_max = 10)))
+  print(plots_mods[[iname]])
+  print(plotSpectra(imodel))
+  print(plot(imodel@w, getZ(imodel)[1,], type = 'l', log = 'x'))
   
 }
 
 
-for(i in spps) print(data.frame(SSB_obs = spp_mods[[i]]@species_params$biomass_observed/10^6, 
-                                SSB_estwbio = getSSB(spp_mods[[i]])/10^6,
-                                SSB_est = getBiomass(spp_mods[[i]], use_cutoff = T)/10^6))
-
-print( data.frame( species = 'Hake', m = hake_model@species_params$m,
-                   erepro = hake_model@species_params$erepro, 
-                   mu_mat = hake_model@species_params$mu_mat))
-
-plotYieldVsSizeByGear( hake_model, catch = hake_catch)
+for(i in spp){ 
+  
+  print(data.frame( SSB_obs = spp_mods[[i]]@species_params$biomass_observed/10^6, 
+                    SSB_est = getSSB(spp_mods[[i]])/10^6,
+                    SSB_cut = getBiomass(spp_mods[[i]], use_cutoff = T)/10^6))
+}
 
 
 save( spp_mods, catch_mods, plots_mods, file = './output/other_spp.RData')

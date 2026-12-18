@@ -1,0 +1,197 @@
+---
+title: "MIZER"
+author: "Anxo Paz"
+date: "04/03/2026"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+
+library(dplyr) 
+library(tidyr)
+library(ggplot2)
+library(gridExtra)
+library(plotly)
+library(reshape)
+library(sm)
+library(mizer)
+library(mizerExperimental)
+library(TMB)
+library(mizerEcopath)
+library(rlang)
+
+source( './scripts/aux_functions.R')
+
+load('input/Bio_Pars.RData')
+load('input/Catch.RData') 
+load('input/Hake_SS_Data.RData')
+
+load('./input/Catch_spp.RData')
+load('./input/Bio_Pars_spp.RData')
+
+load('./output/hake_model.RData')
+
+load('./input/SS_sizespectra.RData')
+
+load( './output/other_spp.RData')
+
+replist <- r4ss::SSgetoutput( dirvec = "./data/WGBIE24", getcovar = F, verbose = FALSE)[[1]]
+
+```
+
+## Hake model
+<br><br>
+
+
+### Reference points
+
+
+```{r}
+
+hake_model_d <- metab_and_dens( hake_model, ks = bio_pars@species_params$ks)
+
+yieldf <- plotYieldVsF(hake_model_d, species = 'Hake', F_range = seq(0, 4, 0.2)); yieldf
+max(yieldf$data$yield)/1e6
+yieldf$data$yield[which(yieldf$data$F==1)]/1e6
+
+magick::image_read('./data/wk_SA/table.png')
+
+```
+<br><br>
+
+## Comparison SS - MIZER
+
+### Size-spectra
+
+```{r}
+
+plotSpectra(hake_model, resource = FALSE)
+mizer_sizespectra <- plotSpectra(hake_model, resource = FALSE, return_data = TRUE)
+
+mizer_data <- mizer_sizespectra %>%
+  select(W = w, Value = value) %>%
+  mutate(Model = "Mizer")
+
+ss3_interp <- data.frame(
+  W = mizer_data$W,
+  Value = approx( x = ss_sizespectra$W, y = ss_sizespectra$B_density, xout = mizer_data$W, 
+                  method = "linear", rule = 1)$y,
+  Model = "Stock Synthesis") %>%
+  filter(!is.na(Value))
+
+sizespectradf <- rbind(mizer_data, ss3_interp)
+
+ggplot( sizespectradf, aes(x = W, y = Value, color = Model)) +
+  geom_line(size = 1.2) +
+  scale_x_log10( name = "Weight [g]", labels = scales::trans_format("log10", scales::math_format(10^.x)), limits = c( 10, NA)) +
+  scale_y_log10( name = "Biomass density [B / dW]", labels = scales::trans_format("log10", scales::math_format(10^.x))) +
+  theme_minimal(base_size = 14) +
+  labs( title = "Size-Spectra Comparison") +
+  theme( legend.position = "bottom")
+
+```
+
+
+### Mortality
+
+```{r}
+
+zdf <- data.frame( w = hake_model@w, Z = getZ(hake_model)[1,], FM = getFMort(hake_model)[1,],
+                   M = getExtMort(hake_model)[1,])
+
+ggplot(zdf, aes(x = w)) +
+  geom_ribbon(aes(ymin = 0, ymax = M, fill = "External (M)"), alpha = 0.7) +
+  geom_ribbon(aes(ymin = M, ymax = Z, fill = "Fishing Mortality (F)"), alpha = 0.7) +
+  geom_line(aes(y = Z, colour = "Total (Z)"), linewidth = 1.2) +
+  scale_fill_manual( name = "", values = c("External (M)" = "steelblue", "Fishing Mortality (F)" = "firebrick")) +
+  scale_colour_manual( name = "", values = c("Total (Z)" = "black")) +
+  scale_x_log10( name = "Weight [g]", labels = scales::trans_format("log10", scales::math_format(10^.x)), limits = c( 10, NA)) + ylim(NA, 2.5) +
+  theme_minimal(base_size = 14) +
+  labs(x = "Weight [g]", y = "Mortality")
+
+
+M <- replist$Natural_Mortality_Bmark          # Mean of both sexes
+NatM <- ( as.numeric(subset( M, Seas==1 & Settlement==1 & Sex==1)[-(1:4)]) + 
+            as.numeric(subset( M, Seas==1 & Settlement==1 & Sex==2)[-(1:4)]))/2    
+
+weights <- lwf( c(4, alf( 0:15, Linf, Kvb, al0)[-1]),a,b)
+
+mscale <- hake_model@species_params$mu_mat/mu0_rel
+
+mdf <- rbind( data.frame( Weight = weights, Type = 'SS (Average)', Mortality = NatM),
+  data.frame( Weight = weights, Type = 'SS (Rescaled)', Mortality = NatM*mscale),
+  data.frame( Weight = weights, Type = 'SS (Fitted)', Mortality = mu0*mscale*weights^(d)),
+  data.frame( Weight = hake_model@w, Type = 'MIZER', Mortality = getExtMort(hake_model)[1,]))
+
+ggplot( mdf, aes( x = Weight, y = Mortality, color = Type)) + theme_bw() + 
+  geom_line() + geom_point() + xlim(10, max(weights)) + ylim(NA, 2) + 
+  theme(legend.title=element_blank())
+
+```
+
+
+### Growth
+
+```{r}
+
+mizergrowth <- plotGrowthCurves(hake_model)$data
+gage <- mizergrowth$Age
+
+grdf <- data.frame( 
+  Age = gage, Mizer = mizergrowth$value, 
+  ss_f = lwf( alf(gage, Linf_f, Kvb, al0_f), a, b), 
+  ss_m = lwf( alf(gage, Linf_m, Kvb, al0_m), a, b), 
+  ss_mean = lwf( alf(gage, Linf, Kvb, al0), a, b), 
+  ss_l130 = lwf( alf(gage, wlf(hake_model@species_params$w_max, a, b), Kvb, al0), a, b),
+  ss_l130_al0 = lwf( alf(gage+al0, wlf(hake_model@species_params$w_max, a, b), Kvb, al0), a, b))
+
+head(grdf); tail(grdf)
+
+grdf %>% pivot_longer( cols = Mizer:ss_l130_al0) %>% 
+  ggplot( aes(x = Age, y = value, color = name)) + geom_line() + theme_bw()
+
+```
+
+
+
+## Other spp
+
+```{r}
+
+for(i in 1:nrow(spp_pars)){
+  
+  cat( paste0('Species = ', spp_pars$common[i], ': \n'))
+  
+  print( plotYieldVsSizeByGear( spp_mods[[i]], catch = catch_mods[[i]], 
+                               xlim = c(0,spp_pars$l_inf[i])))
+  
+  print( plots_mods[[i]])
+  
+  print( data.frame(spp_mods[[i]]@gear_params)[,(-c(1,2))])
+  
+}
+
+```
+
+
+## Paper
+
+La idea general no sería plantear una comparación tipo “SS vs mizer” para decidir qué modelo es mejor, sino usar el caso de la merluza para evaluar qué se conserva, qué cambia y qué información adicional aparece cuando se pasa de un modelo monoespecífico de evaluación a un modelo mecanicista basado en espectro de tallas como mizer.  
+
+
+Una posible pregunta central sería: 
+Hasta qué punto un modelo mizer calibrado con outputs de Stock Synthesis reproduce la dinámica histórica y las respuestas a explotación estimadas por el modelo monoespecífico, y en qué aspectos ofrece información adicional sobre estructura de tallas, mortalidad, selectividad y procesos no representados explícitamente en SS?  
+
+
+Con el modelo monoespecífico que tenemos ahora, creo que el foco más realista sería plantearlo como un primer paso de model bridging entre SS y mizer. Es decir, no venderlo todavía como una comparación completa entre un modelo monoespecífico y un modelo ecosistémico, sino como una traducción del assessment de merluza a un marco basado en tallas, evaluando qué reproduce bien mizer y qué cambia al introducir mecanismos como crecimiento, mortalidad dependiente del tamaño, selectividad y canibalismo.  
+
+
+La parte ecosistémica completa, con interacciones entre especies y posibles efectos sobre la comunidad, quizá todavía sea prematura con el modelo actual. Pero cuando el modelo multiespecífico esté más avanzado, se podría ampliar el enfoque y comparar cómo cambian las conclusiones al pasar del modelo monoespecífico de merluza a un contexto verdaderamente ecosistémico. En ese caso, el paper podría evolucionar hacia una comparación más amplia sobre advice, trade-offs y respuestas comunitarias.  
+
+
+Por ahora, una opción sería centrar el trabajo en tres bloques:
+
+- Comparación histórica / hindcast: Comparar la trayectoria de merluza en SS y mizer en términos de biomasa, capturas, F, reclutamiento y/o estructura de tallas, evaluando si mizer reproduce la señal principal del modelo de assessment.
+- Comparación de mecanismos: Analizar dónde divergen ambos modelos y si esas diferencias están asociadas a procesos que SS no representa explícitamente, como estructura de tallas, mortalidad natural efectiva, selectividad o canibalismo.
+- Escenarios simples de pesca: Explorar escenarios básicos, por ejemplo esfuerzo actual, reducción de F, cambios en selectividad o diferentes supuestos de canibalismo, y evaluar cómo responde la dinámica de merluza en mizer.

@@ -1,0 +1,181 @@
+---
+title: "MIZER"
+author: "Anxo Paz"
+date: "16/10/2026"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+
+rm(list=ls())
+
+library(dplyr) 
+library(tidyr)
+library(ggplot2)
+library(gridExtra)
+library(plotly)
+library(reshape)
+library(sm)
+library(mizer)
+library(mizerEcopath)
+library(TMB)
+library(rlang)
+
+source( './scripts/aux_functions.R')
+
+load( './input/Bio_Pars.RData')  
+load( './input/Catch.RData')   
+load( './input/Hake_SS_Data.RData') 
+
+
+load('./input/Catch_spp.RData')
+load('./input/Bio_Pars_spp.RData')
+
+
+load('./input/full_hake_catch.RData')
+load('./input/full_spp_catch.RData')
+load( 'data/Diet.RData')
+
+load('paper.RData')
+
+```
+
+
+
+
+```{r}
+full_ssb_df |> filter( species == 'Mic_pout') |> 
+  mutate( common = 'Blue whiting', scientific = 'Micromesistius  poutassou') |>
+  ggplot( aes( x = Year, y = SSB)) + geom_line() + 
+  geom_smooth( linetype = 'dashed', alpha = 0.15) + theme_bw() +
+  labs( title = 'Blue whiting SSB') +
+  geom_vline(xintercept = c(2003,2017), color ='red') +
+  geom_vline(xintercept = c(2010), color ='blue')
+
+```
+
+
+
+
+```{r}
+
+full_lfd_s |> filter( fleet == 'disc') |>
+  ggplot( aes( x = year, y = catch)) + geom_line() + 
+  geom_smooth( linetype = 'dashed', alpha = 0.15) + theme_bw() +
+  labs( title = 'Hake discards', x = 'Year', y = 'Catch') +
+  geom_vline(xintercept = c(2006,2009), color ='red') +
+  geom_vline(xintercept = c(2020,2004), color ='blue')
+
+
+```
+
+
+
+
+```{r}
+full_diet |> filter( Prey == 'Hake') |>
+  ggplot( aes( x = Year, y = Percentage)) + geom_line() + 
+  geom_smooth( linetype = 'dashed', alpha = 0.15) + theme_bw() +
+  labs( title = '% cannibalism') +
+  geom_vline(xintercept = c(2008,2011), color ='red') 
+
+
+```
+
+```{r}
+full_diet |> filter( Prey == 'Blue whiting') |>
+  ggplot( aes( x = Year, y = Percentage)) + geom_line() + 
+  geom_smooth( linetype = 'dashed', alpha = 0.15) + theme_bw() +
+  labs( title = 'Blue whiting consumption')
+```
+
+```{r}
+full_diet |> filter( Prey == 'Anchovy') |>
+  ggplot( aes( x = Year, y = Percentage)) + geom_line() + 
+  geom_smooth( linetype = 'dashed', alpha = 0.15) + theme_bw() +
+  labs( title = 'Anchovy consumption')
+```
+
+```{r}
+full_diet |> filter( Prey == 'Pilchard') |>
+  ggplot( aes( x = Year, y = Percentage)) + geom_line() + 
+  geom_smooth( linetype = 'dashed', alpha = 0.15) + theme_bw() +
+  labs( title = 'Sardine consumption')
+```
+
+```{r}
+assessment |> mutate( Catch = catches) |>
+  ggplot( aes( x = Year, y = Catch)) + geom_line() + 
+  geom_smooth( linetype = 'dashed', alpha = 0.15) + theme_bw() +
+  labs( title = 'Hake catch') +
+  geom_vline(xintercept = c(2009), color ='red') +
+  geom_vline(xintercept = c(2004,2022), color ='blue')
+
+
+```
+
+```{r}
+full_lfds_spp$Mic_pout |> filter( fleet == 'Survey') |>
+  ggplot( aes( x = year, y = catch)) + geom_line() + 
+  geom_smooth( linetype = 'dashed', alpha = 0.15) + theme_bw() +
+  labs( x = 'Year', y = 'Survey', title = 'Blue whiting survey')
+```
+
+```{r}
+assessment |>
+  ggplot( aes( x = Year, y = recruitment)) + geom_line() + 
+  geom_smooth( linetype = 'dashed', alpha = 0.15) + theme_bw() +
+  labs( y = 'Recruitment', title = 'Hake SSB')
+```
+
+
+```{r}
+assessment |>
+  ggplot( aes( x = Year, y = SSB)) + geom_line() + 
+  geom_smooth( linetype = 'dashed', alpha = 0.15) + theme_bw() +
+  labs( title = 'Hake SSB') +
+  geom_vline(xintercept = c(2011,2022), color ='red') +
+  geom_vline(xintercept = c(1998,2017), color ='blue')
+
+
+```
+
+
+
+
+```{r}
+
+ggplotly(p1, tooltip = "text") |>
+  layout( legend = list( itemclick = "toggle", itemdoubleclick = "toggleothers"),
+    hovermode = "x unified")
+
+```
+
+
+
+```{r}
+ggplotly(p2, tooltip = "text")
+```
+
+```{r}
+ggplotly(p_smooth1, tooltip = "text")
+```
+
+```{r}
+ggplotly(p_smooth2, tooltip = "text")
+```
+
+```{r}
+
+correlations
+
+plot_ly( x = colnames(cor_matrix), y = rownames(cor_matrix), z = cor_matrix,
+  type = "heatmap", zmin = -1, zmax = 1, colors = colorRamp( c("#2166AC", "white", "#B2182B")),
+  text = round(cor_matrix, 2), texttemplate = "%{text}",
+  hovertemplate = paste( "%{y}<br>%{x}", "<br>r = %{z:.3f}", "<extra></extra>")) |>
+  layout( xaxis = list(title = ""), yaxis = list(title = "", autorange = "reversed"))
+
+
+```
+
